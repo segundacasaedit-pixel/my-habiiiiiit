@@ -3,6 +3,10 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<meta name="theme-color" content="#0A0D1C" />
+<meta name="apple-mobile-web-app-title" content="habiiiiiit" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
 <title>My habiiiiiit</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -77,6 +81,11 @@
       <div class="study-chips" id="study-chips"></div>
       <div id="study-list" style="display:flex; flex-direction:column; gap:6px;"></div>
       <div class="study-form">
+        <div class="study-edit-bar" id="study-edit-bar" style="display:none;">
+          <span id="study-edit-text"></span>
+          <button class="study-save-btn" id="study-edit-save">更新</button>
+          <button class="study-cancel-btn" id="study-edit-cancel">キャンセル</button>
+        </div>
         <div class="study-item-row">
           <select id="study-item-select" aria-label="学習の項目"></select>
           <button class="study-icon-btn" id="study-item-add" aria-label="項目を追加">
@@ -180,6 +189,6 @@
 <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-database-compat.js"></script>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>

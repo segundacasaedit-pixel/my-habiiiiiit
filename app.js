@@ -174,6 +174,7 @@
   let selectedCell = { type: "main" };
   let editingHabitId = null;
   let studyEditorMode = null; // null | "add" | "edit"
+  let studyEditingId = null; // id of the study record being corrected
   const now0 = new Date();
   let calYear = now0.getFullYear();
   let calMonth = now0.getMonth(); // 0-indexed
@@ -342,6 +343,46 @@
     state.study[dateKey] = getStudy(dateKey).filter((it) => it.id !== id);
     saveState();
   }
+  function updateStudy(dateKey, id, label, start, end) {
+    const sMin = timeToMin(start);
+    const eMin = timeToMin(end);
+    if (sMin === null || eMin === null || sMin === eMin) return false;
+    if (!state.study) state.study = {};
+    state.study[dateKey] = getStudy(dateKey).map((x) =>
+      x.id === id ? { ...x, label: label.trim() || x.label, start, end } : x);
+    saveState();
+    return true;
+  }
+  function setSelectValue(sel, val) {
+    if (![...sel.options].some((o) => o.value === val)) {
+      const o = sel.ownerDocument.createElement("option");
+      o.value = val;
+      o.textContent = val;
+      sel.appendChild(o);
+    }
+    sel.value = val;
+  }
+  function resetStudyTimeInputs() {
+    ["study-start-h", "study-end-h"].forEach((id) => { document.getElementById(id).value = ""; });
+    ["study-start-m", "study-end-m"].forEach((id) => { document.getElementById(id).value = "00"; });
+  }
+  function startStudyEdit(id) {
+    const it = getStudy(viewDate).find((x) => x.id === id);
+    if (!it) return;
+    studyEditingId = id;
+    renderStudy();
+    const match = getStudyItems().find((x) => x.name === it.label);
+    document.getElementById("study-item-select").value = match ? match.id : "__editing__";
+    const [sh, sm] = it.start.split(":");
+    const [eh, em] = it.end.split(":");
+    setSelectValue(document.getElementById("study-start-h"), sh);
+    setSelectValue(document.getElementById("study-start-m"), sm);
+    setSelectValue(document.getElementById("study-end-h"), eh);
+    setSelectValue(document.getElementById("study-end-m"), em);
+    document.getElementById("study-msg").textContent = "";
+    const bar = document.getElementById("study-edit-bar");
+    if (bar && bar.scrollIntoView) bar.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
   // study items (the pull-down choices). Sessions keep the item's name in `label`.
   function deriveStudyItems(st) {
     if (st.studyItemsMigrated) {
@@ -399,6 +440,11 @@
     const items = [...getStudy(viewDate)].sort((a, b) => (timeToMin(a.start) || 0) - (timeToMin(b.start) || 0));
     document.getElementById("study-section-label").textContent =
       viewDate === today ? "今日の学習時間" : `${dispDate(viewDate)}の学習時間`;
+    // the record being corrected was deleted, or we moved to another day -> leave edit mode
+    if (studyEditingId && !items.some((x) => x.id === studyEditingId)) {
+      studyEditingId = null;
+      resetStudyTimeInputs();
+    }
 
     // one horizontal bar = 24 hours (0:00 at the left edge)
     let total = 0;
@@ -443,14 +489,18 @@
       listEl.innerHTML = `<div class="empty-state">勉強した時間帯を追加すると、バーに色が付きます。</div>`;
     } else {
       listEl.innerHTML = items.map((it) => `
-        <div class="study-row">
+        <div class="study-row${it.id === studyEditingId ? " editing" : ""}">
           <i class="study-dot" style="background:${studyColor(it.label)}"></i>
           <span class="study-row-label">${escapeHtml(it.label)}</span>
           <span class="study-row-time">${it.start}〜${it.end}</span>
           <span class="study-row-dur">${fmtDuration(studyDuration(it))}</span>
+          <button class="icon-edit" data-study-edit="${it.id}" aria-label="訂正">${pencilIconSvg()}</button>
           <button class="icon-delete" data-study-remove="${it.id}" aria-label="削除">${xIconSvg()}</button>
         </div>`).join("");
     }
+    document.querySelectorAll("[data-study-edit]").forEach((btn) => {
+      btn.onclick = () => startStudyEdit(btn.dataset.studyEdit);
+    });
     document.querySelectorAll("[data-study-remove]").forEach((btn) => {
       btn.onclick = () => { removeStudy(viewDate, btn.dataset.studyRemove); renderStudy(); };
     });
@@ -459,9 +509,19 @@
     const sel = document.getElementById("study-item-select");
     const prev = sel.value;
     const itemList = getStudyItems();
+    const editingRec = studyEditingId ? items.find((x) => x.id === studyEditingId) : null;
+    // a record whose item was deleted can still be corrected: offer its old name as an option
+    const legacyLabel = editingRec && !itemList.some((it) => it.name === editingRec.label) ? editingRec.label : null;
     sel.innerHTML = `<option value="">${itemList.length ? "項目を選択" : "＋で項目を追加"}</option>` +
-      itemList.map((it) => `<option value="${escapeHtml(it.id)}">${escapeHtml(it.name)}</option>`).join("");
-    if (prev && itemList.some((it) => it.id === prev)) sel.value = prev;
+      itemList.map((it) => `<option value="${escapeHtml(it.id)}">${escapeHtml(it.name)}</option>`).join("") +
+      (legacyLabel ? `<option value="__editing__">${escapeHtml(legacyLabel)}（削除済み）</option>` : "");
+    if (prev && (itemList.some((it) => it.id === prev) || (prev === "__editing__" && legacyLabel))) sel.value = prev;
+    document.getElementById("study-edit-bar").style.display = editingRec ? "flex" : "none";
+    if (editingRec) {
+      document.getElementById("study-edit-text").textContent =
+        `訂正中：${editingRec.label}　${editingRec.start}〜${editingRec.end}`;
+    }
+    document.getElementById("add-study-btn").style.display = editingRec ? "none" : "flex";
     document.getElementById("study-item-editor").style.display = studyEditorMode ? "flex" : "none";
   }
 
@@ -957,8 +1017,33 @@
         return;
       }
       studyMsg.textContent = "";
-      ["study-start-h", "study-end-h"].forEach((id) => { document.getElementById(id).value = ""; });
-      ["study-start-m", "study-end-m"].forEach((id) => { document.getElementById(id).value = "00"; });
+      resetStudyTimeInputs();
+      renderStudy();
+    });
+    document.getElementById("study-edit-save").addEventListener("click", () => {
+      if (!studyEditingId) return;
+      let label;
+      if (itemSel.value === "__editing__") {
+        const rec = getStudy(viewDate).find((x) => x.id === studyEditingId);
+        label = rec ? rec.label : "";
+      } else {
+        const cur = selectedItem();
+        if (!cur) { studyMsg.textContent = "項目を選んでください"; return; }
+        label = cur.name;
+      }
+      if (!updateStudy(viewDate, studyEditingId, label, readStudyTime("start"), readStudyTime("end"))) {
+        studyMsg.textContent = "開始と終了の時刻を選んでください（同じ時刻にはできません）";
+        return;
+      }
+      studyMsg.textContent = "";
+      studyEditingId = null;
+      resetStudyTimeInputs();
+      renderStudy();
+    });
+    document.getElementById("study-edit-cancel").addEventListener("click", () => {
+      studyEditingId = null;
+      studyMsg.textContent = "";
+      resetStudyTimeInputs();
       renderStudy();
     });
 
