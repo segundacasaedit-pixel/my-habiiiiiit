@@ -637,15 +637,26 @@
     document.querySelectorAll("[data-habit-edit-input]").forEach((input) => {
       input.focus();
       input.select();
+      let finished = false;
       const commit = () => {
+        if (finished) return;
+        finished = true;
         renameHabit(input.dataset.habitEditInput, input.value);
+        editingHabitId = null;
+        renderToday();
+      };
+      const cancel = () => {
+        if (finished) return;
+        finished = true;
         editingHabitId = null;
         renderToday();
       };
       input.addEventListener("blur", commit);
       input.addEventListener("keydown", (e) => {
+        // 日本語変換中のEnter（変換確定）は無視する
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter") { e.preventDefault(); commit(); }
-        if (e.key === "Escape") { editingHabitId = null; renderToday(); }
+        else if (e.key === "Escape") { e.preventDefault(); cancel(); }
       });
     });
     document.querySelectorAll("[data-today-action-toggle]").forEach((btn) => {
