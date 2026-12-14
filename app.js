@@ -53,6 +53,8 @@
         goals: {},
         reflections: {},
         study: {},
+        studyItems: [],
+        studyItemsMigrated: false,
         mandala: emptyMandala(),
       };
     }
@@ -64,6 +66,7 @@
     } catch (e) {
       console.error("save failed", e);
     }
+    markDirty();
     pushToCloud();
   }
 
@@ -93,14 +96,156 @@
   let syncTimer = null;
   let applyingRemoteUpdate = false;
   let localEditCooldownUntil = 0;
+  let lastSynced = null; // クラウドにあると分かっている最後の状態（差分だけ書き込むための基準）
+
+  const DATE_KEYS = ["completions", "goals", "reflections", "study"];
+  const OTHER_KEYS = ["habits", "studyItems", "studyItemsMigrated", "mandala"];
+  const DIRTY_KEY = STORAGE_KEY + "-dirty"; // 「まだクラウドに送れていない編集がある」目印
+  let editVersion = 0;
+
+  function markDirty() {
+    editVersion++;
+    try { localStorage.setItem(DIRTY_KEY, "1"); } catch (e) { /* ignore */ }
+  }
+  function isDirty() {
+    try { return localStorage.getItem(DIRTY_KEY) === "1"; } catch (e) { return false; }
+  }
+  function clearDirty() {
+    try { localStorage.removeItem(DIRTY_KEY); } catch (e) { /* ignore */ }
+  }
+  function cloneJson(v) { return JSON.parse(JSON.stringify(v)); }
+
+  // クラウドの値を、必ず全項目そろった形にする（空の配列・オブジェクトはFirebaseで消えるため）
+  function normalizeState(r) {
+    r = r || {};
+    return {
+      habits: r.habits || [],
+      completions: r.completions || {},
+      goals: r.goals || {},
+      reflections: r.reflections || {},
+      study: r.study || {},
+      studyItems: r.studyItems || [],
+      studyItemsMigrated: !!r.studyItemsMigrated,
+      mandala: { ...emptyMandala(), ...(r.mandala || {}) },
+    };
+  }
+
+  function unionById(primary, secondary) {
+    const ids = new Set(primary.map((x) => x && x.id));
+    return [...primary, ...secondary.filter((x) => x && !ids.has(x.id))];
+  }
+
+  // 端末にだけある入力（ログイン前・オフライン分）を失わないよう、クラウドと合体させる。
+  // 同じ項目が両方にあるときはクラウド側を優先する。
+  function mergeStates(local, remote) {
+    const out = normalizeState(remote);
+    out.habits = unionById(out.habits, local.habits || []);
+    const items = unionById(out.studyItems, local.studyItems || []);
+    const names = new Set();
+    out.studyItems = items.filter((it) => {
+      if (!it || names.has(it.name)) return false;
+      names.add(it.name);
+      return true;
+    });
+    out.studyItemsMigrated = out.studyItemsMigrated || !!local.studyItemsMigrated;
+    Object.keys(local.completions || {}).forEach((d) => {
+      const merged = new Set([...(out.completions[d] || []), ...(local.completions[d] || [])]);
+      out.completions[d] = [...merged];
+    });
+    Object.keys(local.goals || {}).forEach((d) => {
+      const l = local.goals[d] || {};
+      const r = out.goals[d] || {};
+      out.goals[d] = {
+        goal: r.goal || l.goal || "",
+        actions: unionById(r.actions || [], l.actions || []),
+      };
+    });
+    Object.keys(local.reflections || {}).forEach((d) => {
+      if (!out.reflections[d]) out.reflections[d] = local.reflections[d];
+    });
+    Object.keys(local.study || {}).forEach((d) => {
+      out.study[d] = unionById(out.study[d] || [], local.study[d] || []);
+    });
+    const lm = local.mandala || {};
+    const m = out.mandala;
+    if (!m.main && lm.main) m.main = lm.main;
+    if (Array.isArray(lm.subs)) {
+      m.subs = (Array.isArray(m.subs) ? m.subs : Array(8).fill("")).map((v, i) => v || lm.subs[i] || "");
+    }
+    if (Array.isArray(lm.actions)) {
+      m.actions = (Array.isArray(m.actions) ? m.actions : emptyMandala().actions).map((row, i) =>
+        (Array.isArray(row) ? row : Array(8).fill("")).map((v, j) => v || (lm.actions[i] && lm.actions[i][j]) || "")
+      );
+    }
+    return out;
+  }
+
+  function cleanForCloud(v) {
+    if (v === undefined) return null;
+    if (Array.isArray(v) && v.length === 0) return null;
+    return v;
+  }
+
+  // 前回クラウドと一致していた状態との差分だけを書く（全体の上書きをしない）
+  function buildUpdates() {
+    const prev = lastSynced || normalizeState({});
+    const updates = {};
+    OTHER_KEYS.forEach((k) => {
+      if (JSON.stringify(state[k]) !== JSON.stringify(prev[k])) updates[k] = cleanForCloud(state[k]);
+    });
+    DATE_KEYS.forEach((k) => {
+      const c = state[k] || {};
+      const p = prev[k] || {};
+      new Set([...Object.keys(c), ...Object.keys(p)]).forEach((d) => {
+        if (JSON.stringify(c[d]) !== JSON.stringify(p[d])) updates[k + "/" + d] = cleanForCloud(c[d]);
+      });
+    });
+    return updates;
+  }
 
   function pushToCloud() {
     localEditCooldownUntil = Date.now() + 2000; // ignore incoming echoes for 2s after a local edit
     if (!syncEnabled || applyingRemoteUpdate) return;
     if (syncTimer) clearTimeout(syncTimer);
     syncTimer = setTimeout(() => {
-      dbRef.set(state).catch((e) => console.error("cloud sync failed", e));
+      const updates = buildUpdates();
+      const snap = cloneJson(state);
+      const ver = editVersion;
+      if (Object.keys(updates).length === 0) {
+        if (ver === editVersion) clearDirty();
+        return;
+      }
+      dbRef.update(updates).then(() => {
+        lastSynced = snap;
+        if (ver === editVersion) clearDirty();
+      }).catch((e) => console.error("cloud sync failed", e));
     }, 400);
+  }
+
+  function applyRemote(snapshot, isFirst) {
+    const remote = snapshot.val();
+    let needPush = false;
+    applyingRemoteUpdate = true;
+    if (remote) {
+      const remoteState = normalizeState(remote);
+      lastSynced = cloneJson(remoteState);
+      if (isDirty()) {
+        // 未送信の編集がある：クラウドに上書きされないよう合体させ、あとで差分を送る
+        state = mergeStates(state, remoteState);
+        needPush = true;
+      } else {
+        state = remoteState;
+      }
+      deriveStudyItems(state);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } else if (isFirst) {
+      // nothing in the cloud yet — seed it with whatever's stored on this device
+      lastSynced = normalizeState({});
+      needPush = true;
+    }
+    applyingRemoteUpdate = false;
+    if (needPush) pushToCloud();
+    renderActiveTab();
   }
 
   function initSync() {
@@ -134,33 +279,25 @@
         dbRef = firebase.database().ref(SYNC_PATH);
         syncEnabled = true;
         let firstLoad = true;
-        dbRef.on("value", (snapshot) => {
+        let pendingSnap = null;
+        let pendingTimer = null;
+        const handle = (snapshot) => {
           // a local edit is still in flight (or just landed) — don't let this snapshot
-          // (which may be stale relative to what the user just typed) stomp on it
-          if (!firstLoad && Date.now() < localEditCooldownUntil) return;
-          const remote = snapshot.val();
-          applyingRemoteUpdate = true;
-          if (remote) {
-            state = {
-              habits: remote.habits || [],
-              completions: remote.completions || {},
-              goals: remote.goals || {},
-              reflections: remote.reflections || {},
-              study: remote.study || {},
-              studyItems: remote.studyItems || [],
-              studyItemsMigrated: !!remote.studyItemsMigrated,
-              mandala: { ...emptyMandala(), ...(remote.mandala || {}) },
-            };
-            deriveStudyItems(state);
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-          } else if (firstLoad) {
-            // nothing in the cloud yet — seed it with whatever's stored on this device
-            dbRef.set(state);
+          // (which may be stale relative to what the user just typed) stomp on it.
+          // 捨てずに保留し、2秒が過ぎたあとで適用する（他端末の変更の取りこぼし防止）
+          if (!firstLoad && Date.now() < localEditCooldownUntil) {
+            pendingSnap = snapshot;
+            clearTimeout(pendingTimer);
+            pendingTimer = setTimeout(() => {
+              if (pendingSnap) handle(pendingSnap);
+            }, localEditCooldownUntil - Date.now() + 50);
+            return;
           }
-          applyingRemoteUpdate = false;
+          pendingSnap = null;
+          applyRemote(snapshot, firstLoad);
           firstLoad = false;
-          renderActiveTab();
-        });
+        };
+        dbRef.on("value", handle);
       });
     } catch (e) {
       console.error("Firebase sync init failed", e);
